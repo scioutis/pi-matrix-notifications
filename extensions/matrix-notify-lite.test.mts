@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { buildMessageBody, effectiveRoomName, formatDuration, isEnabled, lastAssistantMessage, latestTodoState, repoLabel } from "./matrix-notify-lite.ts";
+import { buildMessageBody, effectiveRoomName, findAnchorEventId, formatDuration, isEnabled, lastAssistantMessage, latestTodoState, repoLabel } from "./matrix-notify-lite.ts";
 
 // plain message vs MSC1767 thread reply on the session anchor post.
 assert.deepEqual(buildMessageBody("hello"), { msgtype: "m.text", body: "hello" });
@@ -67,6 +67,25 @@ assert.deepEqual(
 
 // no todo state at all.
 assert.equal(latestTodoState([{ type: "message", message: { role: "assistant", content: [] } }]), undefined);
+
+// resume-anchor recovery: the newest persisted anchor event id wins (getBranch() is leaf-first).
+assert.equal(findAnchorEventId([
+	{ type: "custom", customType: "matrix-notify-lite-anchor", data: { event_id: "$newest:hs" } },
+	{ type: "custom", customType: "matrix-notify-lite-anchor", data: { event_id: "$older:hs" } },
+	{ type: "message", message: { role: "user", content: [] } },
+]), "$newest:hs");
+
+// corrupt anchor entry skipped; older valid one kept.
+assert.equal(findAnchorEventId([
+	{ type: "custom", customType: "matrix-notify-lite-anchor", data: { event_id: 42 } },
+	{ type: "custom", customType: "matrix-notify-lite-anchor", data: { event_id: "$kept:hs" } },
+]), "$kept:hs");
+
+// no anchor persisted yet → undefined (fresh thread on first prompt).
+assert.equal(findAnchorEventId([
+	{ type: "custom", customType: "rpiv-todo-state", data: { tasks: [] } },
+	{ type: "message", message: { role: "assistant", content: [] } },
+]), undefined);
 
 // repo label: "<repo name>/<branch>" inside a git worktree, plain dir name outside.
 const plainDir = mkdtempSync(join(tmpdir(), "pilite-plain-"));

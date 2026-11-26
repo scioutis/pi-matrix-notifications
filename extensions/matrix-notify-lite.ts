@@ -6,6 +6,7 @@
  * no sqlite store. The room is NOT encrypted; messages are readable by everyone in it.
  *
  *  - first user prompt  → anchor post "🚀 <repo>/<branch>" (dir name outside git; top-level); everything else threads on it
+ *  - resumed session    → reuse the session's existing anchor post (persisted in the session file); replies stay on the same Matrix thread
  *  - todo tool creates a fresh list → "Agent is going to:" + task subjects (thread post)
  *  - agent_settled      → "✅ Done!" + Time, or "❌ Failed: <unfinished todos>" when the list still has open tasks (thread post)
  *  - user aborts a run  → "✖️ Agent manually interrupted!" (separate thread post instead of the Done post)
@@ -25,6 +26,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 const home = process.env.HOME ?? "";
 const CONFIG_PATH = join(home, ".pi", "agent", "extensions", "matrix-notify-lite.json");
 const CACHE_PATH = join(home, ".pi", "agent", "extensions", "matrix-notify-lite.cache.json");
+
+/** Custom session entry type that persists this session's Matrix thread anchor event id. */
+const ANCHOR_CUSTOM_TYPE = "matrix-notify-lite-anchor";
 
 export interface MatrixConfig {
 	homeserver: string;
@@ -69,6 +73,18 @@ export function lastAssistantMessage(entries: unknown[]): { aborted: boolean } |
 		const e = entry as any;
 		if (e?.type !== "message" || e.message?.role !== "assistant") continue;
 		return { aborted: e.message.stopReason === "aborted" };
+	}
+	return undefined;
+}
+
+/** Event id of this session's Matrix anchor post as persisted in the branch (getBranch() is leaf-first). */
+export function findAnchorEventId(entries: unknown[]): string | undefined {
+	for (const entry of entries) {
+		const e = entry as any;
+		if (e?.type === "custom" && e.customType === ANCHOR_CUSTOM_TYPE) {
+			const id = e.data?.event_id;
+			if (typeof id === "string" && id) return id; // leaf-first: first anchor is the newest
+		}
 	}
 	return undefined;
 }
@@ -347,11 +363,22 @@ export default function (pi: ExtensionAPI) {
 		isEnabled(sessionEnabled, cfg.enabled) ? sendText(cfg, text, rootId) : Promise.resolve("");
 
 	// Reset per-session state; the anchor post waits for the first prompt.
-	pi.on("session_start", (_event, ctx) => {
+	// On resume, recover the session's existing Matrix thread instead of starting a fresh one.
+	pi.on("session_start", (event, ctx) => {
 		lastCtx = ctx;
-		threadRootId = undefined; // fresh thread per session (module state survives /new)
 		lastUserInputAt = undefined;
 		sessionEnabled = undefined; // per-session override doesn't survive /new
+		if (event.reason === "resume") {
+			let branch: unknown[] = [];
+			try {
+				branch = (ctx.sessionManager as any).getBranch?.() ?? [];
+			} catch {
+				/* branch read failed → fall back to a fresh thread below */
+			}
+			threadRootId = findAnchorEventId(branch); // undefined if no anchor was persisted yet
+		} else {
+			threadRootId = undefined; // fresh thread per session (module state survives /new)
+		}
 	});
 
 	// --- ask-question flow --------------------------------------------------
@@ -435,7 +462,15 @@ export default function (pi: ExtensionAPI) {
 		if (!threadRootId) {
 			try {
 				const id = await post(`🚀 ${await repoLabel(ctx.cwd)}`);
-				if (id) threadRootId = id;
+				if (id) {
+					threadRootId = id;
+					// Persist the anchor so a later `resume` can keep replying on this session's thread.
+					try {
+						(ctx.sessionManager as any).appendCustomEntry?.(ANCHOR_CUSTOM_TYPE, { event_id: id });
+					} catch {
+						/* best-effort — a future resume just won't reuse the thread */
+					}
+				}
 			} catch (e) {
 				logError(e, ctx);
 			}
