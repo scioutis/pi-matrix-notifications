@@ -27,7 +27,7 @@ pi install /abs/path/to/pi-matrix-notification
 Or from git once pushed:
 
 ```bash
-pi install git:github.com/scioutis/pi-matrix-notification
+pi install git:github.com/scioutis/pi-matrix-notifications
 ```
 
 ## Config
@@ -37,11 +37,11 @@ The extension reads a JSON config and a token cache from the **main Pi config di
 | File | Path | Contents |
 |---|---|---|
 | Config | `~/.pi/agent/extensions/matrix-notify-lite.json` | `homeserver`, `user`, `password`, `dmUser`, `adminUser?`, `roomName?`, `enabled?` |
-| Cache  | `~/.pi/agent/extensions/matrix-notify-lite.cache.json` | `accessToken`, `deviceId`, `roomId` (written `0600`) |
+| Cache  | `~/.pi/agent/extensions/matrix-notify-lite.cache.json` | `accessToken`, `roomId` (written `0600`) |
 
 The room is the private (invite-only) channel named by the optional `roomName` config field (default `pi-notify-lite`) — reused if it exists, otherwise created and the `adminUser` (if set) is invited with power level 100.
 
-> All Pi instances share one config file — set separate paths for per-instance credentials.
+> All Pi instances share one config file.
 
 Example config:
 
