@@ -1,0 +1,17 @@
+{
+	"name": "pi-matrix-notification",
+	"version": "1.0.0",
+	"description": "Pi extension that posts agent status to a Matrix room over the plain CS API — no E2E, no Node sidecar, no deps.",
+	"type": "module",
+	"keywords": ["pi-package"],
+	"license": "MIT",
+	"scripts": {
+		"test": "node extensions/matrix-notify-lite.test.mts"
+	},
+	"pi": {
+		"extensions": ["./extensions/matrix-notify-lite.ts"]
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
+	}
+}
