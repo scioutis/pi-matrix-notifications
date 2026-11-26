@@ -1,4 +1,4 @@
-# pi-matrix-notification
+# pi-matrix-notifications
 
 Pi extension that posts agent status to a Matrix room over the plain **Client-Server API (v3) HTTP**. The target room is **not** encrypted — messages are readable by everyone in it.
 
