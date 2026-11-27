@@ -67,23 +67,23 @@ export function buildMessageBody(text: string, thread?: { rootId: string; parent
 	return body;
 }
 
-/** entries in getBranch() order (leaf first) → abort flag of the newest assistant reply. */
+/** getBranch() is chronological (oldest first — pi walks leaf→root then reverses, verified in the 1.6.1 binary): the newest assistant reply is the LAST one. */
 export function lastAssistantMessage(entries: unknown[]): { aborted: boolean } | undefined {
-	for (const entry of entries) {
-		const e = entry as any;
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const e = entries[i] as any;
 		if (e?.type !== "message" || e.message?.role !== "assistant") continue;
 		return { aborted: e.message.stopReason === "aborted" };
 	}
 	return undefined;
 }
 
-/** Event id of this session's Matrix anchor post as persisted in the branch (getBranch() is leaf-first). */
+/** Event id of this session's Matrix anchor post as persisted in the branch (getBranch() is chronological → scan from the end for the newest anchor). */
 export function findAnchorEventId(entries: unknown[]): string | undefined {
-	for (const entry of entries) {
-		const e = entry as any;
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const e = entries[i] as any;
 		if (e?.type === "custom" && e.customType === ANCHOR_CUSTOM_TYPE) {
 			const id = e.data?.event_id;
-			if (typeof id === "string" && id) return id; // leaf-first: first anchor is the newest
+			if (typeof id === "string" && id) return id; // newest anchor wins
 		}
 	}
 	return undefined;
@@ -128,29 +128,34 @@ export interface TodoTaskView {
 	status: string;
 }
 
-/** rpiv-todo state snapshot as persisted in the branch ("rpiv-todo-state" custom entry / todo toolResult details). */
+/** rpiv-todo state snapshot as persisted in the branch ("rpiv-todo-state" custom entry / todo toolResult details).
+ *  An empty task list is a valid snapshot: rpiv-todo's clear() persists tasks: []. */
 function todoSnapshot(d: any): { tasks: TodoTaskView[] } | undefined {
 	if (!d || typeof d !== "object" || !Array.isArray(d.tasks)) return undefined;
 	const tasks = (d.tasks as any[])
 		.filter((t) => t && typeof t.subject === "string" && typeof t.status === "string")
 		.map((t) => ({ id: Number(t.id), subject: t.subject, status: t.status }));
-	return tasks.length ? { tasks } : undefined;
+	return { tasks };
 }
 
-/** Newest rpiv-todo snapshot in the branch (getBranch() order is leaf-first).
- *  "rpiv-todo-state" custom entries are authoritative over todo toolResult details — same precedence as rpiv-todo's own replay. */
+/** Newest rpiv-todo snapshot in the branch. getBranch() is chronological (oldest first), so this is last-write-wins —
+ *  the same walk as rpiv-todo's own state/replay.ts. "rpiv-todo-state" custom entries stay authoritative over todo toolResult details. */
 export function latestTodoState(entries: unknown[]): { tasks: TodoTaskView[] } | undefined {
+	let fromEntries: { tasks: TodoTaskView[] } | undefined;
 	let fromResults: { tasks: TodoTaskView[] } | undefined;
 	for (const entry of entries) {
 		const e = entry as any;
 		if (e?.type === "custom" && e.customType === "rpiv-todo-state") {
 			const s = todoSnapshot(e.data);
-			if (s) return s; // leaf-first: first valid state entry is the newest
+			if (s) fromEntries = s;
 			continue;
 		}
-		if (e?.type === "message" && e.message?.role === "toolResult" && e.message.toolName === "todo") fromResults ??= todoSnapshot(e.message.details);
+		if (e?.type === "message" && e.message?.role === "toolResult" && e.message.toolName === "todo") {
+			const s = todoSnapshot(e.message.details);
+			if (s) fromResults = s;
+		}
 	}
-	return fromResults;
+	return fromEntries ?? fromResults;
 }
 
 /** effective toggle: per-session override wins, else config (default on). */

@@ -23,20 +23,23 @@ assert.deepEqual(buildMessageBody("hello", { rootId: "$root:hs", parentId: "$pre
 	"m.in_reply_to": { event_id: "$prev:hs" },
 });
 
-// getBranch() order is leaf-first: newest assistant message wins.
+// getBranch() order is chronological (oldest first, reversed from the leaf — verified against the pi 1.6.1 binary): the NEWEST assistant message wins.
 const entries = [
 	{ type: "message", message: { role: "user", content: [{ type: "text", text: "hi" }] } },
-	{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "newest reply" }] } },
 	{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "older reply" }] } },
+	{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "newest reply" }] } },
 ];
 assert.deepEqual(lastAssistantMessage(entries), { aborted: false });
 
-// aborted turn: pi persists the newest assistant message with stopReason "aborted".
-const aborted = lastAssistantMessage([
+// aborted turn: pi persists the newest assistant message with stopReason "aborted" — an OLD abort must not shadow a clean finish.
+assert.deepEqual(lastAssistantMessage([
 	{ type: "message", message: { role: "assistant", content: [], stopReason: "aborted" } },
+	{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "newer clean reply" }] } },
+]), { aborted: false });
+assert.deepEqual(lastAssistantMessage([
 	{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "older reply" }] } },
-]);
-assert.deepEqual(aborted, { aborted: true });
+	{ type: "message", message: { role: "assistant", content: [], stopReason: "aborted" } },
+]), { aborted: true });
 
 assert.equal(lastAssistantMessage([{ type: "message", message: { role: "user", content: [] } }]), undefined);
 
@@ -46,17 +49,29 @@ assert.equal(formatDuration(192_000), "3m 12s");
 assert.equal(formatDuration(3_723_000), "1h 2m 3s");
 assert.equal(formatDuration(4_830_000), "1h 20m 30s"); // plan's example
 
-// newest todo snapshot wins (getBranch() order is leaf-first); custom state entries beat toolResult details.
+// newest todo snapshot wins (getBranch() is chronological — last-write-wins, like rpiv-todo's own replay); custom state entries beat toolResult details.
 const todoBranch = [
-	{ type: "custom", customType: "rpiv-todo-state", data: { tasks: [{ id: 2, subject: "newer", status: "pending" }], nextId: 3 } },
 	{ type: "message", message: { role: "toolResult", toolName: "todo", details: { tasks: [{ id: 1, subject: "older", status: "completed" }], nextId: 2 } } },
+	{ type: "custom", customType: "rpiv-todo-state", data: { tasks: [{ id: 2, subject: "newer", status: "pending" }], nextId: 3 } },
 ];
 assert.deepEqual(latestTodoState(todoBranch), { tasks: [{ id: 2, subject: "newer", status: "pending" }] });
 
 // no state entry → fall back to the newest todo toolResult details.
-assert.deepEqual(latestTodoState([todoBranch[1]]), { tasks: [{ id: 1, subject: "older", status: "completed" }] });
+assert.deepEqual(latestTodoState([todoBranch[0]]), { tasks: [{ id: 1, subject: "older", status: "completed" }] });
 
-// corrupt snapshot skipped; older valid one kept.
+// two lists over the session: the OLD list is finished, the NEW one is open — the open one must be what agent_settled reports as unfinished (and what onTodoCreate uses for the "list already exists" gate).
+assert.deepEqual(latestTodoState([
+	{ type: "custom", customType: "rpiv-todo-state", data: { tasks: [{ id: 1, subject: "old list", status: "completed" }], nextId: 2 } },
+	{ type: "custom", customType: "rpiv-todo-state", data: { tasks: [{ id: 2, subject: "new list", status: "in_progress" }], nextId: 3 } },
+]), { tasks: [{ id: 2, subject: "new list", status: "in_progress" }] });
+
+// rpiv-todo's clear() persists tasks: [] — it must beat the older list, else onTodoCreate stays gated by the old list and a fresh plan never posts.
+assert.deepEqual(latestTodoState([
+	{ type: "custom", customType: "rpiv-todo-state", data: { tasks: [{ id: 1, subject: "old list", status: "completed" }], nextId: 2 } },
+	{ type: "custom", customType: "rpiv-todo-state", data: { tasks: [], nextId: 1 } },
+]), { tasks: [] });
+
+// corrupt snapshot skipped; later valid one kept.
 assert.deepEqual(
 	latestTodoState([
 		{ type: "custom", customType: "rpiv-todo-state", data: { tasks: "corrupt" } },
@@ -68,14 +83,14 @@ assert.deepEqual(
 // no todo state at all.
 assert.equal(latestTodoState([{ type: "message", message: { role: "assistant", content: [] } }]), undefined);
 
-// resume-anchor recovery: the newest persisted anchor event id wins (getBranch() is leaf-first).
+// resume-anchor recovery: the newest persisted anchor event id wins (getBranch() is chronological).
 assert.equal(findAnchorEventId([
-	{ type: "custom", customType: "matrix-notify-lite-anchor", data: { event_id: "$newest:hs" } },
 	{ type: "custom", customType: "matrix-notify-lite-anchor", data: { event_id: "$older:hs" } },
+	{ type: "custom", customType: "matrix-notify-lite-anchor", data: { event_id: "$newest:hs" } },
 	{ type: "message", message: { role: "user", content: [] } },
 ]), "$newest:hs");
 
-// corrupt anchor entry skipped; older valid one kept.
+// corrupt anchor entry skipped; later valid one kept.
 assert.equal(findAnchorEventId([
 	{ type: "custom", customType: "matrix-notify-lite-anchor", data: { event_id: 42 } },
 	{ type: "custom", customType: "matrix-notify-lite-anchor", data: { event_id: "$kept:hs" } },
